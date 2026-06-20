@@ -1,0 +1,173 @@
+version: "3.9"
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: aio-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: aio-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__API_KEY=${QDRANT_API_KEY}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  langfuse-db:
+    image: postgres:15-alpine
+    container_name: aio-langfuse-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD}
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_db:/var/lib/postgresql/data
+
+  langfuse:
+    image: langfuse/langfuse:latest
+    container_name: aio-langfuse
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    depends_on:
+      - langfuse-db
+    environment:
+      DATABASE_URL: postgresql://langfuse:${LANGFUSE_DB_PASSWORD}@langfuse-db:5432/langfuse
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET}
+      NEXTAUTH_URL: http://localhost:3001
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY}
+
+  gateway:
+    build:
+      context: ./gateway
+    container_name: aio-gateway
+    restart: unless-stopped
+    ports:
+      - "8100:8100"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    volumes:
+      - bert_model:/app/models/injection
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      QDRANT_API_KEY: ${QDRANT_API_KEY}
+      ACCESS_TOKEN: ${ACCESS_TOKEN}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY}
+      LANGFUSE_HOST: http://langfuse:3000
+      INJECTION_MODEL_PATH: /app/models/injection
+      FINANCAS_SERVICE_URL: http://financas:8101
+      RH_SERVICE_URL: http://rh:8102
+      ESTOQUE_SERVICE_URL: http://estoque:8103
+      VENDAS_SERVICE_URL: http://vendas:8104
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8100/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+
+  financas:
+    build:
+      context: ./services/financas
+    container_name: aio-financas
+    restart: unless-stopped
+    ports:
+      - "8101:8101"
+    environment:
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      DATABASE_URL: sqlite:////app/data/financas.db
+    volumes:
+      - financas_data:/app/data
+
+  rh:
+    build:
+      context: ./services/rh
+    container_name: aio-rh
+    restart: unless-stopped
+    ports:
+      - "8102:8102"
+    environment:
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      DATABASE_URL: sqlite:////app/data/rh.db
+    volumes:
+      - rh_data:/app/data
+
+  estoque:
+    build:
+      context: ./services/estoque
+    container_name: aio-estoque
+    restart: unless-stopped
+    ports:
+      - "8103:8103"
+    environment:
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      DATABASE_URL: sqlite:////app/data/estoque.db
+    volumes:
+      - estoque_data:/app/data
+
+  vendas:
+    build:
+      context: ./services/vendas
+    container_name: aio-vendas
+    restart: unless-stopped
+    ports:
+      - "8104:8104"
+    environment:
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      DATABASE_URL: sqlite:////app/data/vendas.db
+    volumes:
+      - vendas_data:/app/data
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: aio-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - gateway
+
+volumes:
+  ollama_models:
+  qdrant_data:
+  langfuse_db:
+  bert_model:
+    external: true
+  financas_data:
+  rh_data:
+  estoque_data:
+  vendas_data:
